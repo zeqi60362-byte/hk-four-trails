@@ -38,11 +38,28 @@
     { key: "built", label: "Structures", color: "#8c8c86" },
     { key: "terrain", label: "Terrain", color: "#a6814c" },
   ];
+  // 各径的分段起点（沿径 km，取自官方 40 m 轨迹）：剖面图从左到右就是第 1 段到最后一段
+  const SECTIONS = {
+    0: [0, 10, 24.02, 33.35, 45.58, 56.35, 60.58, 67.58, 76.78, 82.97, 98.09],
+    1: [0, 4.75, 11.57, 20.65, 28.47, 36.7, 41.77, 51.82, 60.92, 71.0, 77.71],
+    2: [0, 6.08, 10.35, 15.75, 22.48, 26.05, 30.38, 37.3, 44.78],
+    3: [0, 2.15, 8.3, 12.55, 17.73, 25.45, 27.32, 37.05, 41.8, 48.17, 55.27, 58.0, 67.03],
+  };
 
-  // index of points per trail, in sequence order (data already sorted)
+  // index of points per trail, walking from the trailhead to the last section
   const byTrail = TR.map(() => []);
   for (let i = 0; i < N; i++) byTrail[C.t[i]].push(i);
+  byTrail.forEach(ix => ix.sort((a, b) => C.dist_km[a] - C.dist_km[b]));   // 防御：即使数据没排好，也按沿径里程走
   const trailLen = byTrail.map(ix => d3.max(ix, i => C.dist_km[i]));
+  // 本径全长（以分段表的终点为准，剖面图右端正好落在最后一段末尾）
+  function trailSpan(k) { const e = SECTIONS[k]; return e && e.length ? e[e.length - 1] : trailLen[k]; }
+  // km 属于第几段（从 1 开始）
+  function sectionAt(k, km) {
+    const e = SECTIONS[k];
+    if (!e || !e.length) return null;
+    for (let s = 0; s < e.length - 1; s++) if (km >= e[s] - 1e-9 && km < e[s + 1]) return s + 1;
+    return e.length - 1;
+  }
 
   function domObs(i) {
     const a = C.h_tree_max[i], b = C.h_built_max[i], c = C.h_terrain_max[i];
@@ -184,13 +201,6 @@
   // ---------- MAP ----------
   const BLANK_STYLE = { version: 8, sources: {}, layers: [{ id: "bg", type: "background", paint: { "background-color": "#eef0ed" } }] };
   const TRACK = window.TRAIL_TRACK || null;   // 完整轨迹（40 m），用于补齐没有全景的段落
-  // 各径的分段起点（km），用于地图上的段落标注
-  const SECTIONS = {
-    0: [0, 10, 24.02, 33.35, 45.58, 56.35, 60.58, 67.58, 76.78, 82.97, 98.09],
-    1: [0, 4.75, 11.57, 20.65, 28.47, 36.7, 41.77, 51.82, 60.92, 71.0, 77.71],
-    2: [0, 6.08, 10.35, 15.75, 22.48, 26.05, 30.38, 37.3, 44.78],
-    3: [0, 2.15, 8.3, 12.55, 17.73, 25.45, 27.32, 37.05, 41.8, 48.17, 55.27, 58.0, 67.03],
-  };
   const allBounds = [[d3.min(C.lon), d3.min(C.lat)], [d3.max(C.lon), d3.max(C.lat)]];
   let map = null, mapReady = false;
   try {
@@ -214,24 +224,26 @@
   }
 
   function lineGeoJSON() {
-    const solid = [], jumps = [];
+    const feats = [];
     byTrail.forEach((ix, k) => {
       let cur = [];
       ix.forEach((i, j) => {
         const p = [C.lon[i], C.lat[i]];
         if (C.gap[i] && j > 0) {
-          if (cur.length > 1) solid.push({ k, c: cur });
+          if (cur.length > 1) feats.push({ k, c: cur });
           const prev = ix[j - 1];
-          // short jumps are drawn dashed; very long ones are ordering breaks in the source line and are left open
-          if (haversine(C.lat[prev], C.lon[prev], C.lat[i], C.lon[i]) < 2) jumps.push({ k, c: [[C.lon[prev], C.lat[prev]], p] });
-          cur = [];
+          // 采样断档处直接连上；只有跨海这类拦不住的长距离才留空
+          cur = haversine(C.lat[prev], C.lon[prev], C.lat[i], C.lon[i]) < 2 ? [[C.lon[prev], C.lat[prev]], p] : [];
+          return;
         }
         cur.push(p);
       });
-      if (cur.length > 1) solid.push({ k, c: cur });
+      if (cur.length > 1) feats.push({ k, c: cur });
     });
-    const feat = (o, kind) => ({ type: "Feature", properties: { k: o.k, kind }, geometry: { type: "LineString", coordinates: o.c } });
-    return { type: "FeatureCollection", features: solid.map(o => feat(o, "solid")).concat(jumps.map(o => feat(o, "jump"))) };
+    return {
+      type: "FeatureCollection",
+      features: feats.map(o => ({ type: "Feature", properties: { k: o.k }, geometry: { type: "LineString", coordinates: o.c } })),
+    };
   }
   function pointGeoJSON() {
     const feats = [];
@@ -295,8 +307,7 @@
     map.addSource("pts", { type: "geojson", data: pointGeoJSON() });
     map.addSource("sel", { type: "geojson", data: selGeo(S.sel) });
     map.addSource("hov", { type: "geojson", data: selGeo(null) });
-    map.addLayer({ id: "line-solid", type: "line", source: "lines", filter: ["==", ["get", "kind"], "solid"], paint: { "line-color": "#3a3a36", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.6, 14, 1.4], "line-opacity": 0.45 } });
-    map.addLayer({ id: "line-jump", type: "line", source: "lines", filter: ["==", ["get", "kind"], "jump"], paint: { "line-color": "#555", "line-width": 1, "line-dasharray": [3, 2.5] } });
+    map.addLayer({ id: "line-solid", type: "line", source: "lines", paint: { "line-color": "#3a3a36", "line-width": ["interpolate", ["linear"], ["zoom"], 9, 0.6, 14, 1.4], "line-opacity": 0.45 } });
     map.addLayer({
       id: "pts", type: "circle", source: "pts",
       paint: {
@@ -348,7 +359,8 @@
   const tip = document.getElementById("maptip");
   function tipHTML(i) {
     const t = TR[C.t[i]];
-    return `<b>${t.en}</b> · km ${f2(C.dist_km[i])}<br>` +
+    const sn = sectionAt(C.t[i], C.dist_km[i]);
+    return `<b>${t.en}</b>${sn ? " · section " + sn : ""} · km ${f2(C.dist_km[i])}<br>` +
       `<span class="k">${WINDOWS[S.win].label} exposure</span> ${f2(winVal(i))} (${EXP[expClass(i)].label.toLowerCase()})<br>` +
       `<span class="k">GVI</span> ${f2(C.gvi[i])} · <span class="k">canopy</span> ${f2(C.tree_frac[i])} · <span class="k">sky</span> ${f2(C.sky_frac[i])}<br>` +
       `<span class="k">Elevation</span> ${C.dem_m[i] == null ? "–" : f1(C.dem_m[i]) + " m"} · <span class="k">fid</span> ${C.fid[i]}`;
@@ -392,7 +404,7 @@
       const stops = d3.range(0, 1.0001, 0.1).map(t => `${m.scale(m.lo + t * (m.hi - m.lo))} ${t * 100}%`).join(",");
       h += `<div class="grad" style="background:linear-gradient(90deg,${stops})"></div><div class="gl"><span>${m.fmt(m.lo)}</span><span>${m.fmt((m.lo + m.hi) / 2)}</span><span>${m.fmt(m.hi)}+</span></div>`;
     }
-    h += `<div class="li" style="margin-top:3px"><span class="ln"></span>Trail line</div><div class="li"><span class="ln d"></span>Location jump</div>`;
+    h += `<div class="li" style="margin-top:3px"><span class="ln"></span>Trail line</div>`;
     document.getElementById("legend").innerHTML = h;
     document.getElementById("prof-colour-name").textContent = m.label.toLowerCase();
   }
@@ -401,26 +413,40 @@
   const profEl = document.getElementById("profile");
   let profZoom = null; // current zoomed x-scale domain
   let prof = null; // render context
+  // 剖面图的高程序列：极个别点缺 DSM 时按前后线性补齐，保证曲线一路连到底
+  function demSeries(ix) {
+    const v = ix.map(i => (C.dem_m[i] == null ? NaN : C.dem_m[i]));
+    let j = 0;
+    while (j < v.length) {
+      if (!isNaN(v[j])) { j++; continue; }
+      let a = j - 1, b = j;
+      while (b < v.length && isNaN(v[b])) b++;
+      const va = a >= 0 ? v[a] : (b < v.length ? v[b] : 0);
+      const vb = b < v.length ? v[b] : va;
+      for (let q = j; q < b; q++) v[q] = va + (vb - va) * (q - a) / (b - a);
+      j = b;
+    }
+    return v;
+  }
   function renderProfile() {
     const k = S.profTrail, ix = byTrail[k];
     const W = profEl.clientWidth || 600, H = profEl.clientHeight || 160;
-    const m = { l: 40, r: 14, t: 16, b: 22 };
+    const m = { l: 40, r: 14, t: 17, b: 22 };
     profEl.innerHTML = "";
     const svg = d3.select(profEl).append("svg").attr("width", W).attr("height", H);
-    const x0 = d3.scaleLinear().domain([0, trailLen[k]]).range([m.l, W - m.r]);
+    const span = trailSpan(k);
+    const x0 = d3.scaleLinear().domain([0, span]).range([m.l, W - m.r]);
     const x = profZoom ? x0.copy().domain(profZoom) : x0.copy();
-    const ext = d3.extent(ix, i => C.dem_m[i]);
-    const trk = [];
-    const lo = ext[0], hi = ext[1];
-    const y = d3.scaleLinear().domain([Math.max(0, lo - 20), hi + 20]).nice().range([H - m.b, m.t]);
+    const elev = demSeries(ix);
+    const y = d3.scaleLinear().domain([Math.max(0, d3.min(elev) - 20), d3.max(elev) + 20]).nice().range([H - m.b, m.t]);
     svg.append("defs").append("clipPath").attr("id", "pclip").append("rect").attr("x", m.l).attr("y", 0).attr("width", W - m.l - m.r).attr("height", H);
     svg.append("g").attr("class", "gridline").attr("transform", `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4).tickSize(-(W - m.l - m.r)).tickFormat("")).call(g => g.select(".domain").remove());
     const gx = svg.append("g").attr("class", "axis").attr("transform", `translate(0,${H - m.b})`);
     const gy = svg.append("g").attr("class", "axis").attr("transform", `translate(${m.l},0)`).call(d3.axisLeft(y).ticks(4));
     gy.append("text").attr("x", -m.l + 2).attr("y", 9).attr("text-anchor", "start").text("m");
     const plot = svg.append("g").attr("clip-path", "url(#pclip)");
-    const gArea = plot.append("g"), gTrack = plot.append("g"), gLines = plot.append("g"), gJumps = plot.append("g"), gMarks = plot.append("g");
-    prof = { svg, x, x0, y, ix, gArea, gTrack, gLines, gJumps, gMarks, gx, m, W, H, trk };
+    const gArea = plot.append("g"), gSect = plot.append("g"), gLines = plot.append("g"), gMarks = plot.append("g");
+    prof = { svg, x, x0, y, ix, elev, span, gArea, gSect, gLines, gMarks, gx, m, W, H };
     drawProfileContent();
 
     // interaction
@@ -443,55 +469,60 @@
     svg.call(zoom).on("dblclick.zoom", null);
     svg.on("dblclick", () => { svg.call(zoom.transform, d3.zoomIdentity); });
     if (profZoom) {
-      const kz = trailLen[k] / (profZoom[1] - profZoom[0]);
+      const kz = span / (profZoom[1] - profZoom[0]);
       const tx = m.l - kz * x0(profZoom[0]);
       svg.call(zoom.transform, d3.zoomIdentity.translate(tx, 0).scale(kz));
     }
   }
   function drawProfileContent() {
-    const { x, y, ix, gArea, gLines, gJumps, gx, H, m } = prof;
+    const { x, y, ix, elev, gArea, gSect, gLines, gx, H, m } = prof;
     gx.call(d3.axisBottom(x).ticks(Math.max(3, Math.floor((prof.W - 60) / 70))).tickFormat(d => d + " km"));
-    // segments split at gaps
-    const segs = []; let cur = [];
-    ix.forEach((i, j) => { if (C.gap[i] && j > 0) { segs.push(cur); cur = []; } if (C.dem_m[i] != null) cur.push(i); });
-    segs.push(cur);
-    const area = d3.area().x(i => x(C.dist_km[i])).y0(H - m.b).y1(i => y(C.dem_m[i]));
-    gArea.selectAll("path").data(segs).join("path").attr("d", area).attr("fill", "#f1f1ee");
+    // 一条连续的曲线：不再按断点切段，也不再画竖向虚线
+    const n = ix.length;
+    const area = d3.area().x(j => x(C.dist_km[ix[j]])).y0(H - m.b).y1(j => y(elev[j]));
+    gArea.selectAll("path").data(n ? [1] : []).join("path").attr("d", () => area(d3.range(n))).attr("fill", "#f1f1ee");
+    drawSectionRuler();
     // coloured line: build per-colour paths to keep DOM small
     const groups = new Map();
-    segs.forEach(seg => {
-      for (let j = 0; j < seg.length - 1; j++) {
-        const a = seg[j], b = seg[j + 1];
-        const col = passArr[a] ? colourOf(a) : "#d6d6d0";
-        const s = `M${x(C.dist_km[a]).toFixed(1)},${y(C.dem_m[a]).toFixed(1)}L${x(C.dist_km[b]).toFixed(1)},${y(C.dem_m[b]).toFixed(1)}`;
-        groups.set(col, (groups.get(col) || "") + s);
-      }
-    });
-    gLines.selectAll("path").data([...groups]).join("path").attr("d", d => d[1]).attr("stroke", d => d[0]).attr("fill", "none").attr("stroke-width", 2).attr("stroke-linecap", "round");
-    // jumps
-    const jumps = [];
-    ix.forEach((i, j) => {
-      if (C.gap[i] && j > 0) {
-        const p = ix[j - 1];
-        const km = haversine(C.lat[p], C.lon[p], C.lat[i], C.lon[i]);
-        jumps.push({ d: C.dist_km[i], km });
-      }
-    });
-    let lastX = -1e9;
-    jumps.forEach(j => { const px = x(j.d); j.show = px - lastX > 13; if (j.show) lastX = px; });
-    const gj = gJumps.selectAll("g").data(jumps).join(enter => { const g = enter.append("g"); g.append("line"); g.append("text"); return g; });
-    gj.select("line").attr("x1", d => x(d.d)).attr("x2", d => x(d.d)).attr("y1", m.t).attr("y2", H - m.b).attr("stroke", "#777").attr("stroke-dasharray", "3,3");
-    gj.select("text").attr("transform", d => `translate(${x(d.d) - 3},${m.t + 2}) rotate(-90)`).attr("text-anchor", "end").attr("font-size", 9.5).attr("fill", "#666").style("display", d => d.show ? null : "none").text(d => `jump ${d.km >= 1 ? f1(d.km) + " km" : Math.round(d.km * 1000) + " m"}`);
+    for (let j = 0; j < n - 1; j++) {
+      const a = ix[j], b = ix[j + 1];
+      const col = passArr[a] ? colourOf(a) : "#d6d6d0";
+      const s = `M${x(C.dist_km[a]).toFixed(1)},${y(elev[j]).toFixed(1)}L${x(C.dist_km[b]).toFixed(1)},${y(elev[j + 1]).toFixed(1)}`;
+      groups.set(col, (groups.get(col) || "") + s);
+    }
+    gLines.selectAll("path").data([...groups]).join("path").attr("d", d => d[1]).attr("stroke", d => d[0]).attr("fill", "none").attr("stroke-width", 2).attr("stroke-linecap", "round").attr("stroke-linejoin", "round");
     renderProfileMarks();
+  }
+  // 分段尺：坐标区上方标 1…N，段与段之间一条很淡的分界线，用来确认"第 1 段在最左"
+  function drawSectionRuler() {
+    const { x, gSect, H, m, W } = prof;
+    const edges = SECTIONS[S.profTrail];
+    gSect.selectAll("*").remove();
+    if (!edges || edges.length < 2) return;
+    const nS = edges.length - 1, xl = m.l, xr = W - m.r;
+    for (let s = 1; s < nS; s++) {
+      const px = x(edges[s]);
+      if (px < xl + 0.5 || px > xr - 0.5) continue;
+      gSect.append("line").attr("x1", px).attr("x2", px).attr("y1", m.t).attr("y2", H - m.b)
+        .attr("stroke", "#e2e2da").attr("stroke-width", 1);
+      gSect.append("line").attr("x1", px).attr("x2", px).attr("y1", m.t - 4).attr("y2", m.t)
+        .attr("stroke", "#c9c9c1").attr("stroke-width", 1);
+    }
+    for (let s = 0; s < nS; s++) {
+      const a = Math.max(x(edges[s]), xl), b = Math.min(x(edges[s + 1]), xr);
+      if (b - a < 8) continue;
+      gSect.append("text").attr("x", (a + b) / 2).attr("y", m.t - 6).attr("text-anchor", "middle")
+        .attr("font-size", 10).attr("fill", "#909088").text(s + 1);
+    }
   }
   function renderProfileMarks() {
     if (!prof) return;
     const { x, y, gMarks, H, m } = prof;
     gMarks.selectAll("*").remove();
-    if (S.sel != null && C.t[S.sel] === S.profTrail && C.dem_m[S.sel] != null) {
+    if (S.sel != null && C.t[S.sel] === S.profTrail) {
       const px = x(C.dist_km[S.sel]);
       gMarks.append("line").attr("x1", px).attr("x2", px).attr("y1", m.t).attr("y2", H - m.b).attr("stroke", "#d1001f").attr("stroke-width", 1);
-      gMarks.append("circle").attr("cx", px).attr("cy", y(C.dem_m[S.sel])).attr("r", 4.5).attr("fill", "#fff").attr("stroke", "#d1001f").attr("stroke-width", 2);
+      if (C.dem_m[S.sel] != null) gMarks.append("circle").attr("cx", px).attr("cy", y(C.dem_m[S.sel])).attr("r", 4.5).attr("fill", "#fff").attr("stroke", "#d1001f").attr("stroke-width", 2);
     }
     gMarks.append("g").attr("class", "hovmark");
   }
@@ -681,13 +712,14 @@
     const i = S.sel;
     if (i == null) { el.innerHTML = '<div class="empty">Click a point on the map or the elevation profile to see its details.<br>Use ← and → to step along the trail once a point is selected.</div>'; return; }
     const t = TR[C.t[i]], ym = C.ym[i];
+    const sn = sectionAt(C.t[i], C.dist_km[i]);
     const date = `${Math.floor(ym / 100)}-${String(ym % 100).padStart(2, "0")}`;
     const sv = `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${C.lat[i]},${C.lon[i]}`;
     const winItems = WINDOWS.map((w, k) => ({ label: w.label.replace("Late morning", "Late morn."), sub: w.span, value: winVal(i, k) }));
     const panoName = String(C.fid[i]).padStart(5, "0") + "_" + t.code + ".jpg";
     const obsItems = [["Tree", "h_tree_max"], ["Structure", "h_built_max"], ["Terrain", "h_terrain_max"], ["Combined", "h_obs_max"]].map(([l, f]) => ({ label: l, value: C[f][i] }));
     el.innerHTML = `
-      <div class="dhead"><div><h2>${t.en}</h2><div class="sub">km ${f2(C.dist_km[i])} · fid ${C.fid[i]} · ${EXP[expClass(i)].label} exposure at ${WINDOWS[S.win].label.toLowerCase()}</div></div>
+      <div class="dhead"><div><h2>${t.en}</h2><div class="sub">${sn ? "section " + sn + " · " : ""}km ${f2(C.dist_km[i])} · fid ${C.fid[i]} · ${EXP[expClass(i)].label} exposure at ${WINDOWS[S.win].label.toLowerCase()}</div></div>
       <div class="dnav"><button id="d-prev" title="Previous point (←)">‹</button><button id="d-next" title="Next point (→)">›</button></div></div>
       <div class="pano"><img id="pano-img" src="pano/${panoName}" alt="360° panorama at fid ${C.fid[i]}">
         <div class="ph" id="pano-ph" hidden>Panorama not included in this build.<br>Use the Street View link below.</div></div>

@@ -21,7 +21,7 @@
 
     <div class="profile">
       <div class="profile-head">
-        <div class="ph-text"><strong>Elevation profile</strong> · line coloured by <span id="prof-colour-name">trail</span> · dashed = location jump · scroll to zoom, double-click to reset</div>
+        <div class="ph-text"><strong>Elevation profile</strong> · km from the trailhead, sections numbered left to right · line coloured by <span id="prof-colour-name">trail</span> · scroll to zoom, double-click to reset</div>
         <div class="seg" id="prof-trails" role="group" aria-label="Profile trail"></div>
       </div>
       <div class="profile-body" id="profile"></div>
@@ -91,6 +91,8 @@
       <section class="pane" id="pane-about">
         <div class="about">
           <p><strong>Source.</strong> <span id="src-name"></span>, sheet “点位指标”. One row per panorama, sampled every ~30 m along each trail.</p>
+          <p><strong>Distance axis.</strong> <code>km</code> is measured along the official 40 m trail line, from the trailhead, so the elevation profile reads section 1 → last section from left to right. Every panorama is projected onto that line (median offset 10 m, maximum 52 m); the workbook’s own <code>dist_km</code> column is the capture sequence, which is why the profiles used to start mid-trail.</p>
+          <p><strong>Continuity.</strong> Stretches with no panorama are bridged by a straight line, so a profile never breaks. On the map the same bridges are drawn solid; only two breaks stay open — the Wilson Trail’s sea crossing and Lantau section 7 — where the 40 m track line shows the route instead. Lantau section 7 has almost no panoramas, so its profile is mostly a bridge.</p>
           <p><strong>Time windows.</strong> <code>e_08</code>–<code>e_14</code> are mean geometric exposure over each two-hour window (08–10, 10–12, 12–14, 14–16), independent of when a walker arrives. Their average is the static share.</p>
           <p><strong>Canopy gaps.</strong> Visibility is not binary. Each 5° × 2° cell of the panorama is scored by its share of sky; a cell of crown counts as the point's own gap fraction (2–15 %), and any other obstruction counts as zero. Exposure is the sine of solar altitude times that transmittance, so a closed canopy gives a small positive value rather than 0. Below the terrain horizon it is still 0.</p>
           
